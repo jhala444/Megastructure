@@ -1,0 +1,81 @@
+name: Render film
+on:
+  workflow_dispatch:
+    inputs:
+      test_only:
+        description: Render one test frame only
+        type: boolean
+        default: true
+  push:
+    branches: [render]
+permissions:
+  contents: read
+env:
+  BLENDER: blender-5.3.1-linux-x64
+  BLENDER_SHA256: 32949925325bb85ee4273ea4c05841aa7abad81c5549c1543409f6824bc182fe
+jobs:
+  smoke:
+    if: ${{ inputs.test_only }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: ${{ env.BLENDER }}.tar.xz
+          key: ${{ env.BLENDER_SHA256 }}
+      - run: bash setup.sh
+      - name: One full-quality frame, then sound and encode
+        run: |
+          time "$BLENDER/blender" -b --python-exit-code 1 -P scene.py -- --out frames --frames 36
+          cp frames/f0036.png frames/f0000.png && rm frames/f0036.png
+          /usr/bin/python3 audio.py && bash encode.sh frames smoke.mp4
+          cp frames/f0000.png smoke.png
+      - uses: actions/upload-artifact@v7
+        with:
+          name: smoke
+          path: smoke.png
+  render:
+    if: ${{ !inputs.test_only }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        chunk: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: ${{ env.BLENDER }}.tar.xz
+          key: ${{ env.BLENDER_SHA256 }}
+      - run: bash setup.sh
+      - name: Render 18 frames
+        run: |
+          start=$(( ${{ matrix.chunk }} * 18 ))
+          "$BLENDER/blender" -b --python-exit-code 1 -P scene.py -- --out frames --start $start --end $(( start + 17 ))
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: frames-${{ matrix.chunk }}
+          path: frames/
+          retention-days: 7
+  assemble:
+    needs: render
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: frames-*
+          path: frames
+          merge-multiple: true
+      - run: test "$(ls frames/*.png | wc -l)" -eq 720
+      - run: sudo apt-get update -q && sudo apt-get install -y -q ffmpeg python3-numpy
+      - run: /usr/bin/python3 audio.py && bash encode.sh frames relay.mp4
+      - uses: actions/upload-artifact@v7
+        with:
+          name: relay-film
+          path: relay.mp4
+          
